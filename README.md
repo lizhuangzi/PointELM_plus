@@ -1,0 +1,145 @@
+# PointELM++
+
+Code for **PointELM++: Exemplar-Node Extreme Learning Machines for Backpropagation-Free
+Point Cloud Classification and Segmentation** (submitted to IEEE Transactions on Multimedia).
+
+PointELM++ fits a point cloud model without gradients. A frozen random EdgeConv encoder
+gives a feature for every point; a hidden layer of radial basis nodes centred on
+label-balanced training exemplars maps it to activations; and the output weights are
+the ridge solution computed from two sufficient statistics,
+
+```
+G = Φᵀ Φ   (H × H),     B = Φᵀ Y   (H × C),     (G + λI) W = B,
+```
+
+accumulated in double precision in one pass over the data. The activation matrix of the
+2.9 × 10⁷ training points of ShapeNetPart is never stored, every smaller nested model is
+a leading block of the same statistics, and new labelled data are absorbed exactly by
+adding their contributions to `G` and `B`.
+
+## Installation
+
+```bash
+pip install -r requirements.txt   # PyTorch with CUDA, NumPy, scikit-learn
+```
+
+The code was tested with Python 3.10, PyTorch 2.5 (CUDA 12.4), NumPy 1.26 and
+scikit-learn 1.7 on one NVIDIA GeForce RTX 2080 Ti.
+
+## Data
+
+Download ShapeNetPart (`shapenetcore_partanno_segmentation_benchmark_v0_normal`) and pass
+its root with `--data`. On first use, every shape is reduced to 2,048 points with a fixed
+per-shape random generator and cached in `--cache` (about 0.6 GB); the sampling is
+deterministic, so every run sees the same points.
+
+**Overlap-filtered split.** The published training and validation lists share 26 shape
+files with the test list. For test results these shapes are removed from training, which
+leaves 13,972 training shapes and all 2,874 test shapes. With `--split validation` the
+model is fitted on the 12,128 training shapes and evaluated on the 1,870 validation
+shapes. Both splits are listed in [`splits/shapenetpart_splits.json`](splits/shapenetpart_splits.json)
+as `<synset folder>/<shape id>`:
+
+| Key | Shapes |
+|---|---|
+| `test_split.train` | 13,972 |
+| `test_split.test` | 2,874 |
+| `test_split.excluded_from_train` | 26 (also in the test list) |
+| `validation_split.train` | 12,128 |
+| `validation_split.validation` | 1,870 |
+
+The loader derives the splits from the dataset's own lists and checks them against this
+file.
+
+## Part segmentation
+
+```bash
+# main configuration: two-layer encoder (k = 80) with object context, 1,024 nodes
+python scripts/part_seg.py --data /path/to/shapenetcore_partanno_segmentation_benchmark_v0_normal \
+    --split test --seed 0 --nodes 1024
+
+# one pass, four nested budgets
+python scripts/part_seg.py --data ... --seed 0 --nodes 1024 2048 4096 8192
+```
+
+`--seed` selects the random encoder (the paper reports the mean over seeds 0, 1, 2).
+The encoder can be varied with `--layers`, `--k`, `--channels` and `--no-context`, and the
+readout with `--gamma` and `--lam`. Results are written to `results/<split>/seed<s>/results.json`.
+
+Test results (%, mean over three seeds, known object category with the legal-part mask):
+
+| Hidden layer | H | Class mIoU | Instance mIoU |
+|---|---|---|---|
+| Random nodes (rule of PointELM) | 1,024 | 63.86 | 75.62 |
+| **Balanced exemplars (default)** | 1,024 | **73.15** | **76.28** |
+| Balanced exemplars | 2,048 | 74.66 | 77.91 |
+| Balanced exemplars | 4,096 | 75.74 | 79.16 |
+| Balanced exemplars | 8,192 | 76.24 | 80.23 |
+
+With this code, seeds 0, 1 and 2 give 73.32 / 76.23, 72.96 / 76.35 and 73.15 / 76.26
+(class / instance mIoU), i.e. 73.15 ± 0.18 and 76.28 ± 0.06 (present-only 75.87 ± 0.11).
+The default model fits from raw inputs, including encoding, node selection, accumulation
+and the solve, in about 12 minutes on one RTX 2080 Ti, with less than 0.6 GiB of GPU memory.
+
+## Exact updates
+
+```bash
+# labelled shapes arrive in six stages; nodes fixed after the first stage
+python scripts/incremental.py --data ... --mode stages --seed 0
+
+# eight new categories arrive after the first eight
+python scripts/incremental.py --data ... --mode categories --seed 0
+```
+
+The staged update ends with exactly the same output weights and point predictions as a
+single fit on all shapes, while keeping only the 8.4 MiB of statistics between stages.
+In the category experiment, 1,024 balanced nodes selected from the new categories are
+appended without revisiting the old shapes, which matches the joint fit of all 2,048
+nodes.
+
+## Using the components
+
+```python
+from pointelmpp import FrozenEncoder, RBFLayer, SufficientStatistics, balanced_exemplars, reference_radius
+
+enc = FrozenEncoder(seed=0).cuda()          # (N, 3) points + category -> (N, 2112) features
+feats = enc.encode(points, category)
+
+layer = RBFLayer(centers, radius, gamma=1e-3)      # exemplar RBF nodes
+stats = SufficientStatistics(len(centers), classes=50)
+stats.add(layer(feats), labels)                    # repeat for every batch of training data
+W = stats.solve(lam=1e-4)                          # or stats.solve(lam, nodes=512) for a nested model
+scores = layer(test_feats) @ W
+```
+
+`SufficientStatistics(..., per_class=True)` keeps `G` and `B` per class, so that class
+weights (`pointelmpp.class_weights`) can be changed after the fact without refitting.
+
+## Repository layout
+
+```
+pointelmpp/encoder.py       frozen random EdgeConv encoder with object context
+pointelmpp/nodes.py         label-balanced exemplar order, radius rule, class weights
+pointelmpp/readout.py       RBF layer, float64 sufficient statistics, ridge solve
+pointelmpp/shapenetpart.py  ShapeNetPart sampling, splits and metrics
+pointelmpp/pipeline.py      node selection, accumulation pass and evaluation
+scripts/part_seg.py         part segmentation
+scripts/incremental.py      staged and category-incremental updates
+splits/                     overlap-filtered ShapeNetPart split
+```
+
+## Citation
+
+```bibtex
+@article{pointelmpp,
+  title   = {PointELM++: Exemplar-Node Extreme Learning Machines for Backpropagation-Free
+             Point Cloud Classification and Segmentation},
+  author  = {},
+  journal = {IEEE Transactions on Multimedia},
+  note    = {under review}
+}
+```
+
+## License
+
+Released under the MIT License (see `LICENSE`).
