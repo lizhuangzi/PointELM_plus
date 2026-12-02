@@ -115,6 +115,13 @@ With this code, every seed reproduces the test predictions of the paper exactly,
 ridge solution agrees with the pseudoinverse on every test object. One run takes about
 40 s (ModelNet40, OBJ_BG, OBJ_ONLY) to 3.5 min (PB_T50_RS) on one RTX 2080 Ti.
 
+## Scene segmentation
+
+The code for scene segmentation on S3DIS and Toronto-3D (room and tile preprocessing,
+geometric descriptors, random graph features and the class-weighted readout) will be
+released upon acceptance of the paper. The readout it uses is the one in this package:
+`RBFLayer`, `SufficientStatistics(..., per_class=True)` and `class_weights`.
+
 ## Exact updates
 
 ```bash
