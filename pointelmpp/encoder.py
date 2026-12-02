@@ -31,24 +31,29 @@ def set_exact_math() -> None:
     torch.backends.cudnn.allow_tf32 = False
 
 
-def _dgcnn_weights(seed: int):
-    """Random weights of PointELM's DGCNN, drawn in its construction order.
+def _dgcnn_weights(seed: int, init: str = 'pointelm', a: float = .1):
+    """Random weights of a DGCNN classifier, drawn in its construction order.
 
     Construction draws the default initialisation of every layer (including the
-    classifier layers, which are discarded here); the EdgeConv weights are then
-    re-drawn as uniform -> normal -> orthogonal(gain 1.6) -> Kaiming-uniform(a=0.1).
-    The projection keeps its default initialisation.
+    classifier layers, which are discarded here). With ``init='pointelm'`` (the
+    encoder of PointELM), the EdgeConv weights are then re-drawn as
+    uniform -> normal -> orthogonal(gain 1.6) -> Kaiming-uniform(a); with
+    ``init='default'`` (the reference DGCNN), they keep the default initialisation.
+    The projection always keeps its default initialisation.
     """
+    if init not in ('pointelm', 'default'):
+        raise ValueError("init must be 'pointelm' or 'default'")
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(int(seed))
         edges = [nn.Conv2d(i, o, 1, bias=False) for i, o in _EDGE]
         proj = nn.Conv1d(512, 1024, 1, bias=False)
         nn.Linear(2048, 512, bias=False), nn.Linear(512, 256), nn.Linear(256, 15)  # RNG parity
-        for conv in edges:
-            nn.init.uniform_(conv.weight, 0, 1)
-            nn.init.normal_(conv.weight)
-            nn.init.orthogonal_(conv.weight, gain=1.6)
-            nn.init.kaiming_uniform_(conv.weight, a=.1)
+        if init == 'pointelm':
+            for conv in edges:
+                nn.init.uniform_(conv.weight, 0, 1)
+                nn.init.normal_(conv.weight)
+                nn.init.orthogonal_(conv.weight, gain=1.6)
+                nn.init.kaiming_uniform_(conv.weight, a=float(a))
     return [c.weight.detach().clone() for c in edges], proj.weight.detach().clone()
 
 
@@ -91,15 +96,18 @@ class FrozenEncoder(nn.Module):
         channels: output channels of the projection (<= 1024).
         context: append the object-mean feature and the category code.
         categories: number of object categories (16 for ShapeNetPart); 0 disables the code.
+        init: 'pointelm' (part and scene segmentation, ScanObjectNN) or 'default'
+            (ModelNet40); see :func:`_dgcnn_weights`.
+        a: Kaiming parameter of the 'pointelm' initialisation.
     """
 
     def __init__(self, seed: int = 0, layers: int = 2, k: int = 80, channels: int = 1024,
-                 context: bool = True, categories: int = 16):
+                 context: bool = True, categories: int = 16, init: str = 'pointelm', a: float = .1):
         super().__init__()
         if not 1 <= layers <= 4 or not 1 <= channels <= 1024:
             raise ValueError('layers must be in 1..4 and channels in 1..1024')
         self.layers, self.k, self.channels, self.context = layers, k, channels, context
-        edges, proj = _dgcnn_weights(seed)
+        edges, proj = _dgcnn_weights(seed, init, a)
         self.edges = nn.ModuleList()
         for (i, o), w in zip(_EDGE[:layers], edges):
             conv = nn.Conv2d(i, o, 1, bias=False)
@@ -151,3 +159,21 @@ class FrozenEncoder(nn.Module):
         x = torch.from_numpy(np.array(points, dtype=np.float32)).to(device).T.unsqueeze(0).contiguous()
         c = None if category is None else torch.tensor([int(category)], device=device)
         return self(x, c).squeeze(0).T.contiguous().cpu().numpy()
+
+    @torch.inference_mode()
+    def global_features(self, clouds: np.ndarray, pool: str = 'maxmean', batch: int = 16) -> np.ndarray:
+        """One vector per cloud for classification. clouds: (B, N, 3) -> float32 (B, D).
+
+        ``pool='maxmean'`` concatenates the maximum and the mean of the local features
+        over the points (D = 2 * channels); ``pool='mean'`` keeps the mean (D = channels).
+        """
+        if pool not in ('maxmean', 'mean'):
+            raise ValueError("pool must be 'maxmean' or 'mean'")
+        device = self.proj.device
+        out = []
+        for at in range(0, len(clouds), batch):
+            x = torch.as_tensor(np.array(clouds[at:at + batch], dtype=np.float32), device=device)
+            local = self.spatial(x.transpose(1, 2).contiguous())
+            v = local.mean(-1) if pool == 'mean' else torch.cat((local.amax(-1), local.mean(-1)), 1)
+            out.append(v.cpu().numpy())
+        return np.concatenate(out).astype(np.float32)

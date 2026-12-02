@@ -90,11 +90,13 @@ class SufficientStatistics:
         self.counts += other.counts
         return self
 
-    def solve(self, lam: float = 1e-4, nodes: int | None = None, weights=None) -> torch.Tensor:
-        """Output weights W (nodes, C), cast to float32 precision as in the paper.
+    def solve(self, lam: float = 1e-4, nodes: int | None = None, weights=None,
+              float32: bool = True) -> torch.Tensor:
+        """Output weights W (nodes, C).
 
         ``nodes`` selects the leading block (nested sub-model); ``weights`` are per-class
-        sample weights and require ``per_class=True``.
+        sample weights and require ``per_class=True``. With ``float32=True`` (segmentation,
+        as in the paper) W is rounded to single precision; classification keeps float64.
         """
         h = self.nodes if nodes is None else nodes
         if self.per_class:
@@ -109,7 +111,7 @@ class SufficientStatistics:
         A = (G + G.T) * .5
         A = A + lam * torch.eye(h, dtype=torch.float64, device=self.device)
         W = torch.linalg.solve(A, B)
-        return W.float().double()
+        return W.float().double() if float32 else W
 
     def state_dict(self) -> dict:
         return dict(G=self.G.cpu().numpy(), B=self.B.cpu().numpy(), counts=self.counts.cpu().numpy())

@@ -1,7 +1,7 @@
 # PointELM++
 
-Code for **PointELM++: Exemplar-Node Extreme Learning Machines for Backpropagation-Free
-Point Cloud Classification and Segmentation** (submitted to IEEE Transactions on Multimedia).
+Code for **PointELM++: Backpropagation-Free Point Cloud Segmentation with Exemplar-Node
+Extreme Learning Machines** (submitted to IEEE Transactions on Multimedia).
 
 PointELM++ fits a point cloud model without gradients. A frozen random EdgeConv encoder
 gives a feature for every point; a hidden layer of radial basis nodes centred on
@@ -20,7 +20,7 @@ adding their contributions to `G` and `B`.
 ## Installation
 
 ```bash
-pip install -r requirements.txt   # PyTorch with CUDA, NumPy, scikit-learn
+pip install -r requirements.txt   # PyTorch with CUDA, NumPy, scikit-learn, h5py
 ```
 
 The code was tested with Python 3.10, PyTorch 2.5 (CUDA 12.4), NumPy 1.26 and
@@ -81,6 +81,40 @@ With this code, seeds 0, 1 and 2 give 73.32 / 76.23, 72.96 / 76.35 and 73.15 / 7
 The default model fits from raw inputs, including encoding, node selection, accumulation
 and the solve, in about 12 minutes on one RTX 2080 Ti, with less than 0.6 GiB of GPU memory.
 
+## Object classification
+
+Classification keeps the readout of PointELM (random training clouds as exemplars,
+radius d_max / sqrt(2H), gamma = 1e-3); its output weights are computed from the same
+sufficient statistics with lambda = 1e-10, which gives the predictions of the
+pseudoinverse (`--check-pinv` reports the agreement) while allowing exact updates.
+
+```bash
+# ModelNet40: official modelnet40_ply_hdf5_2048 folder, first 1,024 points per object
+python scripts/classification.py --dataset modelnet40 --data /path/to/modelnet40_ply_hdf5_2048
+
+# ScanObjectNN: official h5_files folder (main_split, main_split_nobg)
+python scripts/classification.py --dataset scanobjectnn --data /path/to/h5_files --variant OBJ_BG
+python scripts/classification.py --dataset scanobjectnn --data /path/to/h5_files --variant OBJ_ONLY
+python scripts/classification.py --dataset scanobjectnn --data /path/to/h5_files --variant PB_T50_RS
+```
+
+ModelNet40 uses two EdgeConv layers with k = 80 (default DGCNN initialisation), max and
+mean pooling and 2,048 exemplars, with encoder seeds 0, 1, 2. ScanObjectNN uses the
+four-layer encoder of PointELM (k = 40, 40, 45 for the three variants), mean pooling,
+standardized coordinates, three sampled views per training object and 1,024 exemplars,
+with encoder seeds 1234, 1235, 1236. Test accuracy (%, mean over the three seeds):
+
+| Dataset | OA | AA |
+|---|---|---|
+| ModelNet40 | 88.87 | 83.60 |
+| ScanObjectNN OBJ_BG | 70.97 | 64.87 |
+| ScanObjectNN OBJ_ONLY | 72.75 | 66.47 |
+| ScanObjectNN PB_T50_RS | 56.73 | 48.69 |
+
+With this code, every seed reproduces the test predictions of the paper exactly, and the
+ridge solution agrees with the pseudoinverse on every test object. One run takes about
+40 s (ModelNet40, OBJ_BG, OBJ_ONLY) to 3.5 min (PB_T50_RS) on one RTX 2080 Ti.
+
 ## Exact updates
 
 ```bash
@@ -123,7 +157,9 @@ pointelmpp/nodes.py         label-balanced exemplar order, radius rule, class we
 pointelmpp/readout.py       RBF layer, float64 sufficient statistics, ridge solve
 pointelmpp/shapenetpart.py  ShapeNetPart sampling, splits and metrics
 pointelmpp/pipeline.py      node selection, accumulation pass and evaluation
+pointelmpp/classification.py ModelNet40 and ScanObjectNN loading and readout
 scripts/part_seg.py         part segmentation
+scripts/classification.py   object classification
 scripts/incremental.py      staged and category-incremental updates
 splits/                     overlap-filtered ShapeNetPart split
 ```
@@ -132,8 +168,8 @@ splits/                     overlap-filtered ShapeNetPart split
 
 ```bibtex
 @article{pointelmpp,
-  title   = {PointELM++: Exemplar-Node Extreme Learning Machines for Backpropagation-Free
-             Point Cloud Classification and Segmentation},
+  title   = {PointELM++: Backpropagation-Free Point Cloud Segmentation with Exemplar-Node
+             Extreme Learning Machines},
   author  = {},
   journal = {IEEE Transactions on Multimedia},
   note    = {under review}
