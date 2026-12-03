@@ -20,7 +20,7 @@ adding their contributions to `G` and `B`.
 ## Installation
 
 ```bash
-pip install -r requirements.txt   # PyTorch with CUDA, NumPy, scikit-learn, h5py
+pip install -r requirements.txt   # PyTorch with CUDA, NumPy, SciPy, scikit-learn, h5py
 ```
 
 The code was tested with Python 3.10, PyTorch 2.5 (CUDA 12.4), NumPy 1.26 and
@@ -117,10 +117,37 @@ ridge solution agrees with the pseudoinverse on every test object. One run takes
 
 ## Scene segmentation
 
-The code for scene segmentation on S3DIS and Toronto-3D (room and tile preprocessing,
-geometric descriptors, random graph features and the class-weighted readout) will be
-released upon acceptance of the paper. The readout it uses is the one in this package:
-`RBFLayer`, `SufficientStatistics(..., per_class=True)` and `class_weights`.
+```bash
+# S3DIS in the Pointcept layout (Area_x/room/{coord,color,segment}.npy); test on Area 5
+python scripts/scene_seg.py --dataset s3dis --data /path/to/s3dis --features desc --budget 1500000
+python scripts/scene_seg.py --dataset s3dis --data /path/to/s3dis --features graph --seed 0 --budget 300000
+
+# Toronto-3D (L001.ply, L002.ply, L003.ply, L004.ply in one folder); test on L002
+python scripts/scene_seg.py --dataset toronto3d --data /path/to/Toronto_3D --features graph --seed 0
+```
+
+Every variant uses 46 coordinates per voxel (raw inputs and geometric descriptors):
+`--features desc` uses them alone, `graph` appends the random graph features and `radius`
+appends random features of three radii. The random features are never used alone. S3DIS uses
+30,000, 300,000 or 1,500,000 labelled voxels of Areas 1-4 and 6; Toronto-3D uses 1,500,000 of
+L001, L003 and L004. The settings (`scenes.READOUTS`) were selected on Area 6 and on L004.
+Test mIoU (%), mean over seeds 0, 1 and 2 for `graph` and `radius`:
+
+| Features | S3DIS 30k | S3DIS 300k | S3DIS 1.5M | Toronto-3D 1.5M |
+|---|---|---|---|---|
+| `desc` | 39.25 | 40.07 | 40.42 | 52.83 |
+| `graph` | 36.98 | 38.25 | 38.50 | 54.58 |
+| `radius` | 39.25 | 40.27 | 40.07 | 52.60 |
+
+`--nodes random` and `--no-class-weights` switch off the two parts of the readout. With
+descriptors and 1.5M labels on S3DIS, class weights add 3.7 points and label-balanced nodes
+0.4 points. The experiments on Sonata features are not included.
+
+This code was run end to end with seed 0 on Toronto-3D (all three features) and on S3DIS with
+30k labels (`graph` and `radius`). It gives the mIoU of the paper's runs (52.83, 54.75, 52.80,
+36.86 and 38.91), and at most 14 predictions per run differ. The descriptors are computed on
+the CPU and take most of the time: the S3DIS runs take about 70 minutes with `graph` and
+several hours with `radius`.
 
 ## Exact updates
 
@@ -165,8 +192,10 @@ pointelmpp/readout.py       RBF layer, float64 sufficient statistics, ridge solv
 pointelmpp/shapenetpart.py  ShapeNetPart sampling, splits and metrics
 pointelmpp/pipeline.py      node selection, accumulation pass and evaluation
 pointelmpp/classification.py ModelNet40 and ScanObjectNN loading and readout
+pointelmpp/scenes.py        S3DIS and Toronto-3D voxels, descriptors, random features, readout
 scripts/part_seg.py         part segmentation
 scripts/classification.py   object classification
+scripts/scene_seg.py        scene segmentation
 scripts/incremental.py      staged and category-incremental updates
 splits/                     overlap-filtered ShapeNetPart split
 ```
